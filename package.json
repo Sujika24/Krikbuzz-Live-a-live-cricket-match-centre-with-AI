@@ -1,0 +1,15 @@
+{
+  "name": "krikbuzz-live",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Real-time cricket match centre with sequence-numbered WebSockets, transactional scoring engine, and grounded AI.",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "test:server": "npm --prefix server test",
+    "db:migrate": "npm --prefix server run migrate",
+    "db:seed": "npm --prefix server run seed"
+  }
+}
