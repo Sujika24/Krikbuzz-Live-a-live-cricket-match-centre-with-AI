@@ -9,7 +9,9 @@
     "start": "node dist/index.js",
     "migrate": "tsx src/db/migrate.ts",
     "seed": "tsx src/db/seed.ts",
-    "test": "tsx --test src/engine/scoringEngine.test.ts"
+    "test": "tsx --test src/engine/scoringEngine.test.ts",
+    "test:contract": "tsx --test src/tests/contract.test.ts",
+    "test:load50": "tsx src/tests/load50.ts"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

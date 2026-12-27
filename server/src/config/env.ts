@@ -10,11 +10,11 @@ const envSchema = z.object({
     .string()
     .default('postgresql://postgres:postgres@localhost:5432/krikbuzz_live'),
   JWT_SECRET: z.string().min(12).default('dev-krikbuzz-live-jwt-secret-change-me'),
-  SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(300).default(2800),
+  SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(300).default(2500),
   SIMULATOR_AUTO_START: z
     .string()
     .transform((v) => v === 'true')
-    .default('false'),
+    .default('true'),
   AI_PROVIDER: z.enum(['mock', 'gemini']).default('mock'),
   GEMINI_API_KEY: z.string().optional().default(''),
   GEMINI_MODEL: z.string().default('gemini-2.0-flash'),

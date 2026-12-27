@@ -2,26 +2,31 @@ import type pg from 'pg';
 import { pool, withTransaction } from '../db/pool.js';
 
 export type PredictionType = 'RUNS_BUCKET' | 'WICKET_IN_OVER' | 'BOUNDARY_IN_OVER';
+export type RunsBucket = '0-5' | '6-10' | '11+';
+
+export const RUNS_BUCKETS: RunsBucket[] = ['0-5', '6-10', '11+'];
 
 export const ALLOWED_VALUES: Record<PredictionType, string[]> = {
-  RUNS_BUCKET: ['0-5', '6-10', '11-15', '16+'],
+  RUNS_BUCKET: RUNS_BUCKETS,
   WICKET_IN_OVER: ['YES', 'NO'],
   BOUNDARY_IN_OVER: ['YES', 'NO'],
 };
 
 const POINTS_TABLE: Record<PredictionType, number> = {
-  RUNS_BUCKET: 25,
-  WICKET_IN_OVER: 20,
-  BOUNDARY_IN_OVER: 15,
+  RUNS_BUCKET: 10,
+  WICKET_IN_OVER: 10,
+  BOUNDARY_IN_OVER: 10,
 };
 
 export interface PredictionRecord {
   id: string;
   matchId: string;
   inningsId: string;
+  inningsNumber: number;
   targetOver: number;
   predictionType: PredictionType;
   predictedValue: string;
+  bucket: string;
   status: 'PENDING' | 'WON' | 'LOST' | 'VOID';
   pointsAwarded: number;
   submittedAt: string;
@@ -38,9 +43,29 @@ export class PredictionError extends Error {
   }
 }
 
+export function getRunsBucket(totalRuns: number): RunsBucket {
+  if (totalRuns <= 5) return '0-5';
+  if (totalRuns <= 10) return '6-10';
+  return '11+';
+}
+
+export function scoreRunsBucket(predicted: string, actual: RunsBucket): {
+  points: number;
+  won: boolean;
+} {
+  const pIdx = RUNS_BUCKETS.indexOf(predicted as RunsBucket);
+  const aIdx = RUNS_BUCKETS.indexOf(actual);
+  if (pIdx === -1 || aIdx === -1) return { points: 0, won: false };
+  const diff = Math.abs(pIdx - aIdx);
+  if (diff === 0) return { points: 10, won: true };
+  if (diff === 1) return { points: 3, won: true };
+  return { points: 0, won: false };
+}
+
 export async function submitPrediction(params: {
   matchId: string;
   userId: string;
+  inningsNumber?: number;
   targetOver: number;
   predictionType: PredictionType;
   predictedValue: string;
@@ -49,7 +74,7 @@ export async function submitPrediction(params: {
   if (!allowed || !allowed.includes(params.predictedValue)) {
     throw new PredictionError(
       'INVALID_VALUE',
-      `Invalid value "${params.predictedValue}" for ${params.predictionType}`,
+      `Invalid value "${params.predictedValue}" for ${params.predictionType}. Allowed: ${allowed?.join(', ')}`,
       400
     );
   }
@@ -81,8 +106,13 @@ export async function submitPrediction(params: {
     }
 
     // FOR SHARE prevents the 6th legal ball of the previous over from racing past this check
-    const innRes = await client.query<{ legal_balls: number; status: string }>(
-      `SELECT legal_balls, status FROM innings WHERE id = $1 FOR SHARE`,
+    const innRes = await client.query<{
+      id: string;
+      innings_number: number;
+      legal_balls: number;
+      status: string;
+    }>(
+      `SELECT id, innings_number, legal_balls, status FROM innings WHERE id = $1 FOR SHARE`,
       [match.current_innings_id]
     );
     const inn = innRes.rows[0];
@@ -90,24 +120,42 @@ export async function submitPrediction(params: {
       throw new PredictionError('INNINGS_CLOSED', 'Current innings is not accepting predictions', 409);
     }
 
-    const overStartLegalBall = (params.targetOver - 1) * 6;
-    if (inn.legal_balls > overStartLegalBall || (params.targetOver === 1 && inn.legal_balls > 0)) {
+    if (params.inningsNumber !== undefined && params.inningsNumber !== inn.innings_number) {
       throw new PredictionError(
-        'PREDICTION_WINDOW_CLOSED',
-        `Prediction window for Over ${params.targetOver} has already locked.`,
-        409
-      );
-    }
-    // Strictly lock once the previous over ends (i.e., at legal_balls == overStartLegalBall if > 0)
-    if (overStartLegalBall > 0 && inn.legal_balls >= overStartLegalBall) {
-      throw new PredictionError(
-        'PREDICTION_WINDOW_CLOSED',
-        `Over ${params.targetOver} is starting now — prediction window is locked.`,
+        'INVALID_INNINGS',
+        `Innings ${params.inningsNumber} is not currently accepting predictions (active innings is ${inn.innings_number}).`,
         409
       );
     }
 
-    const upsertRes = await client.query<{
+    // Lock when the target over starts: over 1 locks once legal_balls > 0; over N>=2 locks once legal_balls >= (N-1)*6
+    const overStartLegalBall = (params.targetOver - 1) * 6;
+    if (
+      (params.targetOver === 1 && inn.legal_balls > 0) ||
+      (params.targetOver > 1 && inn.legal_balls >= overStartLegalBall)
+    ) {
+      throw new PredictionError(
+        'PREDICTION_WINDOW_CLOSED',
+        `Prediction window for Over ${params.targetOver} is locked.`,
+        409
+      );
+    }
+
+    // Strict one prediction per fan per over (no silent overwrite / no duplicates)
+    const existing = await client.query(
+      `SELECT id FROM predictions
+       WHERE user_id = $1 AND innings_id = $2 AND target_over = $3 AND prediction_type = $4`,
+      [params.userId, inn.id, params.targetOver, params.predictionType]
+    );
+    if ((existing.rowCount ?? 0) > 0) {
+      throw new PredictionError(
+        'DUPLICATE_PREDICTION',
+        `You have already submitted a prediction for Over ${params.targetOver}.`,
+        409
+      );
+    }
+
+    const insRes = await client.query<{
       id: string;
       match_id: string;
       innings_id: string;
@@ -121,13 +169,10 @@ export async function submitPrediction(params: {
     }>(
       `INSERT INTO predictions (match_id, innings_id, user_id, target_over, prediction_type, predicted_value)
        VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (user_id, innings_id, target_over, prediction_type)
-       DO UPDATE SET predicted_value = EXCLUDED.predicted_value, submitted_at = now()
-       WHERE predictions.status = 'PENDING'
        RETURNING *`,
       [
         params.matchId,
-        match.current_innings_id,
+        inn.id,
         params.userId,
         params.targetOver,
         params.predictionType,
@@ -135,22 +180,16 @@ export async function submitPrediction(params: {
       ]
     );
 
-    if (upsertRes.rowCount === 0) {
-      throw new PredictionError(
-        'PREDICTION_ALREADY_RESOLVED',
-        'This prediction has already been locked or resolved.',
-        409
-      );
-    }
-
-    const r = upsertRes.rows[0];
+    const r = insRes.rows[0];
     return {
       id: r.id,
       matchId: r.match_id,
       inningsId: r.innings_id,
+      inningsNumber: inn.innings_number,
       targetOver: r.target_over,
       predictionType: r.prediction_type,
       predictedValue: r.predicted_value,
+      bucket: r.predicted_value,
       status: r.status,
       pointsAwarded: r.points_awarded,
       submittedAt: r.submitted_at.toISOString(),
@@ -159,16 +198,10 @@ export async function submitPrediction(params: {
   });
 }
 
-function getRunsBucket(totalRuns: number): string {
-  if (totalRuns <= 5) return '0-5';
-  if (totalRuns <= 10) return '6-10';
-  if (totalRuns <= 15) return '11-15';
-  return '16+';
-}
-
 export interface ResolutionSummary {
   overNumber: number;
   actualRuns: number;
+  actualBucket: RunsBucket;
   hadWicket: boolean;
   hadBoundary: boolean;
   resolvedCount: number;
@@ -178,12 +211,13 @@ export interface ResolutionSummary {
 /**
  * Resolves all pending predictions for a completed over inside the caller's DB transaction
  * and atomically updates leaderboard_entries.
+ * RUNS_BUCKET scoring: 10 points for exact match, 3 points for adjacent bucket, 0 otherwise.
  */
 export async function resolvePredictionsForOver(
   client: pg.PoolClient,
   matchId: string,
   inningsId: string,
-  completedOverNumber: number // 1-indexed
+  completedOverNumber: number
 ): Promise<ResolutionSummary> {
   const zeroIndexedOver = completedOverNumber - 1;
 
@@ -223,15 +257,20 @@ export async function resolvePredictionsForOver(
 
   for (const pred of pendingRes.rows) {
     let won = false;
+    let points = 0;
+
     if (pred.prediction_type === 'RUNS_BUCKET') {
-      won = pred.predicted_value === actualBucket;
+      const scored = scoreRunsBucket(pred.predicted_value, actualBucket);
+      points = scored.points;
+      won = scored.won;
     } else if (pred.prediction_type === 'WICKET_IN_OVER') {
       won = (pred.predicted_value === 'YES') === hadWicket;
+      points = won ? POINTS_TABLE.WICKET_IN_OVER : 0;
     } else if (pred.prediction_type === 'BOUNDARY_IN_OVER') {
       won = (pred.predicted_value === 'YES') === hadBoundary;
+      points = won ? POINTS_TABLE.BOUNDARY_IN_OVER : 0;
     }
 
-    const points = won ? POINTS_TABLE[pred.prediction_type] : 0;
     const status = won ? 'WON' : 'LOST';
     if (won) winnersCount += 1;
 
@@ -255,13 +294,14 @@ export async function resolvePredictionsForOver(
            ELSE 0
          END,
          updated_at = now()`,
-      [matchId, pred.user_id, points, won ? 1 : 0, won ? 1 : 0]
+      [matchId, pred.user_id, points, points === 10 ? 1 : 0, won ? 1 : 0]
     );
   }
 
   return {
     overNumber: completedOverNumber,
     actualRuns,
+    actualBucket,
     hadWicket,
     hadBoundary,
     resolvedCount: pendingRes.rows.length,
@@ -290,6 +330,7 @@ export async function getUserPredictions(
     id: string;
     match_id: string;
     innings_id: string;
+    innings_number: number;
     target_over: number;
     prediction_type: PredictionType;
     predicted_value: string;
@@ -298,9 +339,11 @@ export async function getUserPredictions(
     submitted_at: Date;
     resolved_at: Date | null;
   }>(
-    `SELECT * FROM predictions
-     WHERE match_id = $1 AND user_id = $2
-     ORDER BY submitted_at DESC
+    `SELECT p.*, i.innings_number
+     FROM predictions p
+     JOIN innings i ON i.id = p.innings_id
+     WHERE p.match_id = $1 AND p.user_id = $2
+     ORDER BY p.submitted_at DESC
      LIMIT 50`,
     [matchId, userId]
   );
@@ -309,9 +352,11 @@ export async function getUserPredictions(
     id: r.id,
     matchId: r.match_id,
     inningsId: r.innings_id,
+    inningsNumber: r.innings_number,
     targetOver: r.target_over,
     predictionType: r.prediction_type,
     predictedValue: r.predicted_value,
+    bucket: r.predicted_value,
     status: r.status,
     pointsAwarded: r.points_awarded,
     submittedAt: r.submitted_at.toISOString(),
@@ -341,7 +386,9 @@ export async function getLeaderboard(matchId: string, limit = 20) {
     rank: idx + 1,
     userId: r.user_id,
     username: r.username,
+    name: r.username,
     totalPoints: r.total_points,
+    points: r.total_points,
     correctCount: r.correct_count,
     totalPredictions: r.total_predictions,
     accuracyPct:

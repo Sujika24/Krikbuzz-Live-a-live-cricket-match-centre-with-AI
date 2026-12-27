@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BarChart3,
   Bot,
   ClipboardList,
   MessageSquare,
@@ -23,15 +24,17 @@ import { Scoreboard } from './components/Scoreboard';
 import { SimulatorControls } from './components/SimulatorControls';
 import { CommentaryFeed } from './components/CommentaryFeed';
 import { ScorecardPanel } from './components/ScorecardPanel';
+import { OversSummaryPanel } from './components/OversSummaryPanel';
 import { PredictionPanel } from './components/PredictionPanel';
 import { LeaderboardPanel } from './components/LeaderboardPanel';
 import { ChatPanel } from './components/ChatPanel';
 import { AiAssistantPanel } from './components/AiAssistantPanel';
 import { AuthModal } from './components/AuthModal';
 
-const DEMO_MATCH_ID = '11111111-1111-4111-8111-111111111111';
+const DEMO_MATCH_ID = 'demo';
+const THEME_KEY = 'krikbuzz_theme';
 
-type LeftTab = 'commentary' | 'scorecard';
+type LeftTab = 'commentary' | 'scorecard' | 'overs';
 type RightTab = 'predict' | 'leaderboard' | 'chat' | 'ai';
 
 export function App() {
@@ -44,7 +47,16 @@ export function App() {
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [simRunning, setSimRunning] = useState(false);
   const [simBusy, setSimBusy] = useState(false);
+  const [simNotice, setSimNotice] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
 
   const [leftTab, setLeftTab] = useState<LeftTab>('commentary');
   const [rightTab, setRightTab] = useState<RightTab>('predict');
@@ -53,6 +65,15 @@ export function App() {
   const [showAuth, setShowAuth] = useState(false);
 
   const wsRef = useRef<MatchWebSocketClient | null>(null);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const refreshSnapshot = useCallback(async (id: string) => {
     const snap = await api.getSnapshot(id);
@@ -75,7 +96,6 @@ export function App() {
     }
   }, []);
 
-  // Discover match ID and connect REST + sequence-numbered WebSocket
   useEffect(() => {
     let cancelled = false;
 
@@ -160,6 +180,7 @@ export function App() {
 
   async function handleSimulator(action: 'start' | 'pause' | 'step' | 'reset') {
     setSimBusy(true);
+    setSimNotice(null);
     try {
       const res = await api.simulatorAction(matchId, action);
       setSimRunning(res.running);
@@ -168,7 +189,7 @@ export function App() {
         await refreshPredictions(matchId);
       }
     } catch (err) {
-      console.error(err);
+      setSimNotice(err instanceof Error ? err.message : 'Admin role required.');
     } finally {
       setSimBusy(false);
     }
@@ -189,145 +210,172 @@ export function App() {
     setPredictions([]);
   }
 
+  const header = (
+    <Header
+      wsState={wsState}
+      lastSeq={snapshot?.lastMatchSeq ?? 0}
+      viewers={viewers}
+      user={user}
+      theme={theme}
+      onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+      onOpenAuth={() => setShowAuth(true)}
+      onLogout={handleLogout}
+    />
+  );
+
   if (loadError) {
     return (
-      <div className="app-shell">
-        <div className="card" style={{ padding: 28, textAlign: 'center', marginTop: 60 }}>
-          <h2 style={{ marginBottom: 10 }}>Backend Unavailable</h2>
-          <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>{loadError}</p>
-          <button className="btn btn-primary" onClick={() => window.location.reload()}>
-            Retry Connection
-          </button>
+      <>
+        {header}
+        <div className="app-container">
+          <div className="card" style={{ padding: 32, textAlign: 'center', marginTop: 40 }}>
+            <h2 style={{ fontFamily: 'var(--font-display)', marginBottom: 8 }}>
+              Backend Unavailable
+            </h2>
+            <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>{loadError}</p>
+            <button className="btn btn-primary" onClick={() => window.location.reload()}>
+              Retry Connection
+            </button>
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
   if (!snapshot) {
     return (
-      <div className="app-shell">
-        <div className="hint-box" style={{ marginTop: 80 }}>
-          Connecting to Krikbuzz Live match centre…
+      <>
+        {header}
+        <div className="app-container">
+          <div className="empty-state" style={{ marginTop: 40 }}>
+            Connecting to Krikbuzz Live match centre…
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
   return (
-    <div className="app-shell">
-      <Header
-        wsState={wsState}
-        lastSeq={snapshot.lastMatchSeq}
-        viewers={viewers}
-        user={user}
-        onOpenAuth={() => setShowAuth(true)}
-        onLogout={handleLogout}
-      />
+    <>
+      {header}
 
-      {syncNotice && (
-        <div className="sync-banner">
-          <RefreshCw size={14} />
-          {syncNotice}
-        </div>
-      )}
-
-      <Scoreboard snapshot={snapshot} />
-
-      <SimulatorControls
-        running={simRunning}
-        matchStatus={snapshot.match.status}
-        wsState={wsState}
-        busy={simBusy}
-        onAction={(a) => void handleSimulator(a)}
-        onToggleWs={handleToggleWs}
-      />
-
-      <main className="main-grid">
-        {/* Left Stage: Commentary + Scorecard */}
-        <section className="card">
-          <div className="tabs">
-            <button
-              className={`tab-btn ${leftTab === 'commentary' ? 'active' : ''}`}
-              onClick={() => setLeftTab('commentary')}
-            >
-              <Radio size={14} /> Ball-by-Ball
-            </button>
-            <button
-              className={`tab-btn ${leftTab === 'scorecard' ? 'active' : ''}`}
-              onClick={() => setLeftTab('scorecard')}
-            >
-              <ClipboardList size={14} /> Scorecard
-            </button>
+      <div className="app-container">
+        {syncNotice && (
+          <div className="sync-banner">
+            <RefreshCw size={14} />
+            {syncNotice}
           </div>
-          <div className="panel-body">
-            {leftTab === 'commentary' ? (
-              <CommentaryFeed deliveries={snapshot.recentDeliveries} />
-            ) : (
-              <ScorecardPanel
-                batting={snapshot.battingScorecard}
-                bowling={snapshot.bowlingScorecard}
-                strikerId={snapshot.currentInnings?.strikerId ?? null}
-                nonStrikerId={snapshot.currentInnings?.nonStrikerId ?? null}
-              />
-            )}
-          </div>
-        </section>
+        )}
 
-        {/* Right Interactive Fan Deck */}
-        <aside className="card">
-          <div className="tabs">
-            <button
-              className={`tab-btn ${rightTab === 'predict' ? 'active' : ''}`}
-              onClick={() => setRightTab('predict')}
-            >
-              <Target size={14} /> Predict
-            </button>
-            <button
-              className={`tab-btn ${rightTab === 'leaderboard' ? 'active' : ''}`}
-              onClick={() => setRightTab('leaderboard')}
-            >
-              <Trophy size={14} /> Ranks
-            </button>
-            <button
-              className={`tab-btn ${rightTab === 'chat' ? 'active' : ''}`}
-              onClick={() => setRightTab('chat')}
-            >
-              <MessageSquare size={14} /> Chat
-            </button>
-            <button
-              className={`tab-btn ${rightTab === 'ai' ? 'active' : ''}`}
-              onClick={() => setRightTab('ai')}
-            >
-              <Bot size={14} /> AI Q&amp;A
-            </button>
-          </div>
-          <div className="panel-body">
-            {rightTab === 'predict' && (
-              <PredictionPanel
-                matchId={matchId}
-                oversPerInnings={snapshot.match.oversPerInnings}
-                currentInnings={snapshot.currentInnings}
-                user={user}
-                predictions={predictions}
-                onRequireAuth={() => setShowAuth(true)}
-                onSubmitted={() => void refreshPredictions(matchId)}
-              />
-            )}
-            {rightTab === 'leaderboard' && (
-              <LeaderboardPanel entries={snapshot.leaderboard} currentUserId={user?.id} />
-            )}
-            {rightTab === 'chat' && (
-              <ChatPanel
-                matchId={matchId}
-                messages={chatMessages}
-                user={user}
-                onRequireAuth={() => setShowAuth(true)}
-              />
-            )}
-            {rightTab === 'ai' && <AiAssistantPanel matchId={matchId} />}
-          </div>
-        </aside>
-      </main>
+        <Scoreboard snapshot={snapshot} />
+
+        <SimulatorControls
+          running={simRunning}
+          matchStatus={snapshot.match.status}
+          wsState={wsState}
+          busy={simBusy}
+          isAdmin={user?.role === 'admin'}
+          simNotice={simNotice}
+          onAction={(a) => void handleSimulator(a)}
+          onToggleWs={handleToggleWs}
+        />
+
+        <main className="main-grid">
+          {/* Main Left Stage */}
+          <section className="card">
+            <div className="tab-bar">
+              <button
+                className={`seg-tab ${leftTab === 'commentary' ? 'active' : ''}`}
+                onClick={() => setLeftTab('commentary')}
+              >
+                <Radio size={14} /> Commentary
+              </button>
+              <button
+                className={`seg-tab ${leftTab === 'scorecard' ? 'active' : ''}`}
+                onClick={() => setLeftTab('scorecard')}
+              >
+                <ClipboardList size={14} /> Scorecard
+              </button>
+              <button
+                className={`seg-tab ${leftTab === 'overs' ? 'active' : ''}`}
+                onClick={() => setLeftTab('overs')}
+              >
+                <BarChart3 size={14} /> Overs
+              </button>
+            </div>
+            <div className="panel-body">
+              {leftTab === 'commentary' && (
+                <CommentaryFeed deliveries={snapshot.recentDeliveries} />
+              )}
+              {leftTab === 'scorecard' && (
+                <ScorecardPanel
+                  batting={snapshot.battingScorecard}
+                  bowling={snapshot.bowlingScorecard}
+                  currentInnings={snapshot.currentInnings}
+                />
+              )}
+              {leftTab === 'overs' && (
+                <OversSummaryPanel deliveries={snapshot.recentDeliveries} />
+              )}
+            </div>
+          </section>
+
+          {/* Sticky Right Engagement Rail */}
+          <aside className="card sticky-rail">
+            <div className="tab-bar">
+              <button
+                className={`seg-tab ${rightTab === 'predict' ? 'active' : ''}`}
+                onClick={() => setRightTab('predict')}
+              >
+                <Target size={14} /> Predict
+              </button>
+              <button
+                className={`seg-tab ${rightTab === 'leaderboard' ? 'active' : ''}`}
+                onClick={() => setRightTab('leaderboard')}
+              >
+                <Trophy size={14} /> Ranks
+              </button>
+              <button
+                className={`seg-tab ${rightTab === 'chat' ? 'active' : ''}`}
+                onClick={() => setRightTab('chat')}
+              >
+                <MessageSquare size={14} /> Chat
+              </button>
+              <button
+                className={`seg-tab ${rightTab === 'ai' ? 'active' : ''}`}
+                onClick={() => setRightTab('ai')}
+              >
+                <Bot size={14} /> AI Q&amp;A
+              </button>
+            </div>
+            <div className="panel-body">
+              {rightTab === 'predict' && (
+                <PredictionPanel
+                  matchId={matchId}
+                  oversPerInnings={snapshot.match.oversPerInnings}
+                  currentInnings={snapshot.currentInnings}
+                  user={user}
+                  predictions={predictions}
+                  onRequireAuth={() => setShowAuth(true)}
+                  onSubmitted={() => void refreshPredictions(matchId)}
+                />
+              )}
+              {rightTab === 'leaderboard' && (
+                <LeaderboardPanel entries={snapshot.leaderboard} currentUserId={user?.id} />
+              )}
+              {rightTab === 'chat' && (
+                <ChatPanel
+                  matchId={matchId}
+                  messages={chatMessages}
+                  user={user}
+                  onRequireAuth={() => setShowAuth(true)}
+                />
+              )}
+              {rightTab === 'ai' && <AiAssistantPanel matchId={matchId} />}
+            </div>
+          </aside>
+        </main>
+      </div>
 
       {showAuth && (
         <AuthModal
@@ -338,7 +386,7 @@ export function App() {
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 

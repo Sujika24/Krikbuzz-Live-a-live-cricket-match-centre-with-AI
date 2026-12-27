@@ -1,6 +1,15 @@
 import type pg from 'pg';
 import { pool, withTransaction } from '../db/pool.js';
-import { initializeMatchState } from '../db/seed.js';
+import { DEMO_MATCH_ID, initializeMatchState } from '../db/seed.js';
+
+export function resolveMatchId(idOrAlias: string): string {
+  if (idOrAlias === 'demo') return DEMO_MATCH_ID;
+  return idOrAlias;
+}
+
+export function publicMatchId(matchUuid: string): string {
+  return matchUuid === DEMO_MATCH_ID ? 'demo' : matchUuid;
+}
 import { applyDelivery } from '../engine/scoringEngine.js';
 import { generateFallbackCommentary } from '../engine/fallbackCommentary.js';
 import {
@@ -104,6 +113,7 @@ export async function recordDelivery(
   input: DeliveryInput
 ): Promise<{
   duplicate: boolean;
+  matchAlreadyCompleted?: boolean;
   events: RealtimeMatchEvent[];
   commentaryJob: CommittedDeliveryContext | null;
 }> {
@@ -125,6 +135,14 @@ export async function recordDelivery(
       throw new Error(`Match ${matchId} not found`);
     }
     const match = matchRes.rows[0];
+    if (match.status === 'COMPLETED') {
+      return {
+        duplicate: false,
+        matchAlreadyCompleted: true,
+        events: [] as RealtimeMatchEvent[],
+        commentaryJob: null,
+      };
+    }
     if (match.status !== 'LIVE' || !match.current_innings_id) {
       return { duplicate: false, events: [] as RealtimeMatchEvent[], commentaryJob: null };
     }
@@ -702,7 +720,96 @@ export async function listMatches() {
      JOIN teams tb ON tb.id = m.team_b_id
      ORDER BY m.created_at DESC`
   );
-  return res.rows;
+  return res.rows.map((r) => ({
+    ...r,
+    uuid: r.id as string,
+    id: publicMatchId(r.id as string),
+  }));
+}
+
+export interface BallContractDto {
+  type: 'ball';
+  seq: number;
+  id: string;
+  matchId: string;
+  innings: number;
+  over: number;
+  overDisplay: string;
+  ballInOver: number;
+  isLegal: boolean;
+  batter: string;
+  bowler: string;
+  runs: number;
+  runsBat: number;
+  runsExtra: number;
+  extraType: string;
+  isWicket: boolean;
+  dismissalType: string | null;
+  score: string;
+  scoreAfter: number;
+  wicketsAfter: number;
+  shortTag: string;
+  commentary: string;
+  createdAt: string;
+}
+
+export async function getBallsSince(
+  matchId: string,
+  sinceSeq = 0,
+  limit = 500
+): Promise<BallContractDto[]> {
+  const resolved = resolveMatchId(matchId);
+  const res = await pool.query(
+    `SELECT
+       d.*,
+       pb.full_name AS batter_name,
+       pbw.full_name AS bowler_name,
+       i.innings_number
+     FROM deliveries d
+     JOIN players pb ON pb.id = d.batter_id
+     JOIN players pbw ON pbw.id = d.bowler_id
+     JOIN innings i ON i.id = d.innings_id
+     WHERE d.match_id = $1 AND d.match_seq > $2
+     ORDER BY d.match_seq ASC
+     LIMIT $3`,
+    [resolved, Math.max(0, sinceSeq), limit]
+  );
+
+  return res.rows.map((d) => ({
+    type: 'ball' as const,
+    seq: Number(d.match_seq),
+    id: d.id as string,
+    matchId: publicMatchId(d.match_id as string),
+    innings: d.innings_number as number,
+    over: (d.over_number as number) + 1,
+    overDisplay: `${d.over_number}.${d.is_legal ? ((d.legal_ball_after - 1) % 6) + 1 : d.legal_ball_after % 6}`,
+    ballInOver: d.ball_in_over as number,
+    isLegal: d.is_legal as boolean,
+    batter: d.batter_name as string,
+    bowler: d.bowler_name as string,
+    runs: d.total_runs as number,
+    runsBat: d.runs_bat as number,
+    runsExtra: d.runs_extra as number,
+    extraType: d.extra_type as string,
+    isWicket: d.is_wicket as boolean,
+    dismissalType: d.dismissal_type as string | null,
+    score: `${d.score_after}/${d.wickets_after}`,
+    scoreAfter: d.score_after as number,
+    wicketsAfter: d.wickets_after as number,
+    shortTag: d.is_wicket
+      ? 'W'
+      : d.extra_type === 'WIDE'
+        ? `${d.runs_extra}Wd`
+        : d.extra_type === 'NO_BALL'
+          ? `${d.runs_bat}Nb`
+          : d.extra_type === 'BYE'
+            ? `${d.runs_extra}B`
+            : d.extra_type === 'LEG_BYE'
+              ? `${d.runs_extra}Lb`
+              : `${d.runs_bat}`,
+    commentary: (d.commentary_ai ?? d.commentary_fallback) as string,
+    createdAt: (d.created_at as Date).toISOString(),
+  }));
 }
 
 export async function getMatchSnapshot(matchId: string) {

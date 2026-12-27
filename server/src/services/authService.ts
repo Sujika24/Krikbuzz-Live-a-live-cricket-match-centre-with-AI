@@ -3,23 +3,28 @@ import jwt from 'jsonwebtoken';
 import { pool } from '../db/pool.js';
 import { env } from '../config/env.js';
 
+export type UserRole = 'fan' | 'admin';
+
 export interface AuthUser {
   id: string;
+  name: string;
   username: string;
   email: string;
-  role: 'USER' | 'ADMIN';
+  role: UserRole;
 }
 
 export interface JwtPayload {
   sub: string;
   username: string;
-  role: 'USER' | 'ADMIN';
+  name: string;
+  role: UserRole;
 }
 
 export function signToken(user: AuthUser): string {
   const payload: JwtPayload = {
     sub: user.id,
     username: user.username,
+    name: user.name,
     role: user.role,
   };
   return jwt.sign(payload, env.JWT_SECRET, { expiresIn: '7d' });
@@ -34,21 +39,38 @@ export function verifyToken(token: string): JwtPayload | null {
 }
 
 export async function registerUser(
-  username: string,
+  name: string,
   email: string,
   password: string
 ): Promise<{ user: AuthUser; token: string }> {
   const normalizedEmail = email.trim().toLowerCase();
-  const cleanUsername = username.trim();
-
+  // Generate unique safe handle from name while keeping display name clean
+  const baseHandle = name
+    .trim()
+    .slice(0, 32)
+    .replace(/\s+/g, '_');
   const passwordHash = await bcrypt.hash(password, 10);
-  const res = await pool.query<AuthUser>(
+
+  const res = await pool.query<{
+    id: string;
+    username: string;
+    email: string;
+    role: UserRole;
+  }>(
     `INSERT INTO users (username, email, password_hash, role)
-     VALUES ($1, $2, $3, 'USER')
+     VALUES ($1, $2, $3, 'fan')
      RETURNING id, username, email, role`,
-    [cleanUsername, normalizedEmail, passwordHash]
+    [baseHandle, normalizedEmail, passwordHash]
   );
-  const user = res.rows[0];
+
+  const row = res.rows[0];
+  const user: AuthUser = {
+    id: row.id,
+    name: row.username,
+    username: row.username,
+    email: row.email,
+    role: row.role,
+  };
   return { user, token: signToken(user) };
 }
 
@@ -57,7 +79,13 @@ export async function loginUser(
   password: string
 ): Promise<{ user: AuthUser; token: string } | null> {
   const normalizedEmail = email.trim().toLowerCase();
-  const res = await pool.query<AuthUser & { password_hash: string }>(
+  const res = await pool.query<{
+    id: string;
+    username: string;
+    email: string;
+    role: UserRole;
+    password_hash: string;
+  }>(
     `SELECT id, username, email, role, password_hash
      FROM users WHERE email = $1`,
     [normalizedEmail]
@@ -69,6 +97,7 @@ export async function loginUser(
 
   const user: AuthUser = {
     id: row.id,
+    name: row.username,
     username: row.username,
     email: row.email,
     role: row.role,

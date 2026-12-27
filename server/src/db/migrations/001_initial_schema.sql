@@ -11,8 +11,8 @@ CREATE TABLE IF NOT EXISTS users (
     username        VARCHAR(40) NOT NULL UNIQUE,
     email           VARCHAR(255) NOT NULL UNIQUE,
     password_hash   TEXT NOT NULL,
-    role            VARCHAR(16) NOT NULL DEFAULT 'USER'
-                    CHECK (role IN ('USER', 'ADMIN')),
+    role            VARCHAR(16) NOT NULL DEFAULT 'fan'
+                    CHECK (role IN ('fan', 'admin')),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

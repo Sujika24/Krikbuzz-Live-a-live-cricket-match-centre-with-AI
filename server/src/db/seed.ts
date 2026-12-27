@@ -163,10 +163,10 @@ export async function runSeed(): Promise<void> {
     // Seed demo accounts (password: krikbuzz123)
     const demoPassHash = await bcrypt.hash('krikbuzz123', 10);
     const demoUsers = [
-      { username: 'admin', email: 'admin@krikbuzz.live', role: 'ADMIN' },
-      { username: 'virat_fan', email: 'fan1@krikbuzz.live', role: 'USER' },
-      { username: 'bumrah_yorker', email: 'fan2@krikbuzz.live', role: 'USER' },
-      { username: 'cricket_wizard', email: 'fan3@krikbuzz.live', role: 'USER' },
+      { username: 'admin', email: 'admin@krikbuzz.live', role: 'admin' },
+      { username: 'virat_fan', email: 'fan1@krikbuzz.live', role: 'fan' },
+      { username: 'bumrah_yorker', email: 'fan2@krikbuzz.live', role: 'fan' },
+      { username: 'cricket_wizard', email: 'fan3@krikbuzz.live', role: 'fan' },
     ];
 
     for (const u of demoUsers) {

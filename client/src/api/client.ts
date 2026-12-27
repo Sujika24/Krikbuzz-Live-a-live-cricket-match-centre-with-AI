@@ -62,11 +62,7 @@ export const api = {
 
   submitPrediction: (
     matchId: string,
-    payload: {
-      targetOver: number;
-      predictionType: 'RUNS_BUCKET' | 'WICKET_IN_OVER' | 'BOUNDARY_IN_OVER';
-      predictedValue: string;
-    }
+    payload: { innings: number; over: number; bucket: '0-5' | '6-10' | '11+' }
   ) =>
     apiFetch<{ prediction: PredictionItem }>(`/api/matches/${matchId}/predictions`, {
       method: 'POST',
@@ -76,14 +72,14 @@ export const api = {
   getChatHistory: (matchId: string) =>
     apiFetch<{ messages: ChatMessageItem[] }>(`/api/matches/${matchId}/chat`),
 
-  sendChat: (matchId: string, body: string, clientMsgId: string) =>
+  sendChat: (matchId: string, text: string, clientMsgId: string) =>
     apiFetch<{ message: ChatMessageItem; duplicate: boolean }>(`/api/matches/${matchId}/chat`, {
       method: 'POST',
-      body: JSON.stringify({ body, clientMsgId }),
+      body: JSON.stringify({ text, clientMsgId }),
     }),
 
   askAssistant: (matchId: string, question: string) =>
-    apiFetch<AssistantReply>(`/api/matches/${matchId}/assistant`, {
+    apiFetch<AssistantReply>(`/api/matches/${matchId}/ask`, {
       method: 'POST',
       body: JSON.stringify({ question }),
     }),
@@ -94,10 +90,10 @@ export const api = {
       body: JSON.stringify({ email, password }),
     }),
 
-  register: (username: string, email: string, password: string) =>
-    apiFetch<{ user: AuthUser; token: string }>('/api/auth/register', {
+  register: (name: string, email: string, password: string) =>
+    apiFetch<{ user: AuthUser; token: string }>('/api/auth/signup', {
       method: 'POST',
-      body: JSON.stringify({ username, email, password }),
+      body: JSON.stringify({ name, email, password }),
     }),
 
   simulatorAction: (
@@ -106,10 +102,10 @@ export const api = {
     intervalMs?: number
   ) =>
     apiFetch<{ running: boolean; intervalMs: number }>(
-      `/api/admin/matches/${matchId}/simulator/${action}`,
+      `/api/matches/${matchId}/simulate`,
       {
         method: 'POST',
-        body: JSON.stringify(intervalMs ? { intervalMs } : {}),
+        body: JSON.stringify({ action, ...(intervalMs ? { intervalMs } : {}) }),
       }
     ),
 };

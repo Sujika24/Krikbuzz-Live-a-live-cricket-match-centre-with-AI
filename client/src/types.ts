@@ -156,9 +156,10 @@ export interface MatchSnapshot {
 
 export interface AuthUser {
   id: string;
+  name?: string;
   username: string;
   email?: string;
-  role: 'USER' | 'ADMIN';
+  role: 'fan' | 'admin';
 }
 
 export interface AssistantReply {

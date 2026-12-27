@@ -10,11 +10,11 @@ interface Exchange {
 }
 
 const SUGGESTIONS = [
-  'Who is the top scorer?',
-  'Who is the best bowler so far?',
-  'What happened in the last few balls?',
-  'How many runs were scored in over 1?',
-  'Who leads the fan leaderboard?',
+  'Top scorer?',
+  'Best bowler?',
+  'Last few balls?',
+  'Over 1 summary',
+  'Leaderboard?',
 ];
 
 export function AiAssistantPanel({ matchId }: { matchId: string }) {
@@ -30,10 +30,7 @@ export function AiAssistantPanel({ matchId }: { matchId: string }) {
     setErr(null);
     try {
       const reply = await api.askAssistant(matchId, clean);
-      setHistory((prev) => [
-        { id: `${Date.now()}`, question: clean, reply },
-        ...prev,
-      ]);
+      setHistory((prev) => [{ id: `${Date.now()}`, question: clean, reply }, ...prev]);
       setQuestion('');
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Assistant error.');
@@ -43,23 +40,22 @@ export function AiAssistantPanel({ matchId }: { matchId: string }) {
   }
 
   return (
-    <div className="pred-group">
-      <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-        <Bot size={14} style={{ verticalAlign: 'middle', marginRight: 5, color: '#7dd3fc' }} />
-        Grounded strictly in PostgreSQL match stats via allowlisted query tools — every answer cites
-        its exact sequence watermark.
+    <div className="pred-stack">
+      <div className="chat-note">
+        <Bot size={15} style={{ color: 'var(--info-fg)', flexShrink: 0 }} />
+        <span>Grounded strictly in PostgreSQL stats — every reply cites its sequence watermark.</span>
       </div>
 
-      <div className="ai-prompts">
+      <div className="ai-chips">
         {SUGGESTIONS.map((s) => (
-          <button key={s} className="btn btn-sm" onClick={() => void ask(s)} disabled={loading}>
+          <button key={s} className="ai-chip" onClick={() => void ask(s)} disabled={loading}>
             {s}
           </button>
         ))}
       </div>
 
       <form
-        className="chat-input-row"
+        className="composer-row"
         onSubmit={(e) => {
           e.preventDefault();
           void ask(question);
@@ -67,35 +63,49 @@ export function AiAssistantPanel({ matchId }: { matchId: string }) {
       >
         <input
           className="input"
-          placeholder="Ask about scores, overs, players, or leaderboard..."
+          placeholder="Ask about scores, overs, or players…"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           disabled={loading}
         />
-        <button className="btn btn-primary" type="submit" disabled={loading}>
+        <button
+          className="btn btn-primary"
+          type="submit"
+          disabled={loading}
+          style={{ borderRadius: '999px', padding: '10px 15px' }}
+          aria-label="Ask AI Assistant"
+        >
           <Send size={14} />
         </button>
       </form>
 
-      {err && <div className="error-text">{err}</div>}
-      {loading && <div className="hint-box">Querying committed match snapshot…</div>}
+      {err && <div className="msg-err">{err}</div>}
+      {loading && <div className="empty-state">Checking committed match snapshot…</div>}
+
+      {history.length === 0 && !loading && (
+        <div className="empty-state">
+          Ask a match question above — or try an off-topic question (like weather) to see grounding
+          protection in action.
+        </div>
+      )}
 
       {history.map((item) => (
-        <div key={item.id} className="ai-reply">
+        <div key={item.id} className="ai-exchange">
           <div className="ai-q">Q: {item.question}</div>
-          <div>{item.reply.answer}</div>
-          <div className="ai-verify">
+          <div className="ai-a">{item.reply.answer}</div>
+          <div className="ai-verify-row">
             {item.reply.verificationStatus === 'VERIFIED' ? (
               <span className="badge badge-ai">
-                <CheckCircle2 size={10} /> Verified · seq #{item.reply.asOfMatchSeq} ({item.reply.overDisplay} ov)
+                <CheckCircle2 size={10} /> Verified · seq #{item.reply.asOfMatchSeq} (
+                {item.reply.overDisplay} ov)
               </span>
             ) : (
-              <span className="badge badge-fallback">
+              <span className="badge badge-tpl">
                 <ShieldAlert size={10} /> {item.reply.verificationStatus.replaceAll('_', ' ')}
               </span>
             )}
             {item.reply.toolsInvoked.map((t) => (
-              <span key={t} className="badge-seq">
+              <span key={t} className="seq-tag">
                 {t}
               </span>
             ))}
